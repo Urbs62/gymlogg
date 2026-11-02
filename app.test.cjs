@@ -8,6 +8,7 @@ class Element {
   constructor(attrs = '') {
     this.attrs = {};
     for (const m of attrs.matchAll(/([\w-]+)="([^"]*)"/g)) this.attrs[m[1]] = m[2];
+    if (/\brequired\b/.test(attrs)) this.attrs.required = '';
     this.dataset = Object.fromEntries(Object.entries(this.attrs).filter(([k]) => k.startsWith('data-'))
       .map(([k,v]) => [k.slice(5).replace(/-([a-z])/g, (_,c) => c.toUpperCase()),v]));
     this.value = this.attrs.value ?? '';
@@ -38,6 +39,7 @@ class Element {
   }
   reportValidity(){
     if (this.attrs.type !== 'number') return true;
+    if (this.value === '' && !('required' in this.attrs)) return true;
     const n = Number(this.value);
     return this.value !== '' && Number.isFinite(n) && n >= Number(this.attrs.min ?? -Infinity)
       && n <= Number(this.attrs.max ?? Infinity) && (this.attrs.step !== '1' || Number.isInteger(n));
@@ -66,7 +68,7 @@ function boot(data = {}, options = {}) {
       getItem:k => { if (options.storageFailure) throw Error('Storage unavailable'); return storage.get(k) ?? null; },
       setItem:(k,v) => storage.set(k,v)
     },
-    alert(){}, confirm:() => true, prompt:() => null, console, Blob, File,
+    alert(){}, confirm:options.confirm ?? (() => true), prompt:() => null, console, Blob, File,
     URL: { createObjectURL:blob => { downloads.push(blob); return `blob:test-${downloads.length}`; },
       revokeObjectURL:url => revoked.push(url) }
   });
@@ -292,4 +294,132 @@ test('cardio plan targets persist and JSON backup restores mixed records', async
   await restored.get('rebuildFromHistoryBtn').click();
   assert.equal(restored.read('state.stations.find(s => s.type === "cardio").name'),'Löpband <backe>');
   assert.equal(restored.read('state.plans[0].items[0].minutes'),35);
+});
+
+async function historical(app, date = '2026-02-03', duration = '42') {
+  await app.get('historyAddBtn').click();
+  app.get('historicalDate').value = date;
+  app.get('historicalDuration').value = duration;
+}
+test('all sessions sort by workout date rather than insertion or registration timestamp', () => {
+  const rows = [
+    {...legacy.ept_history_v1[0], date:'2025-01-01 12:00', ts:9999},
+    {...legacy.ept_history_v1[0], date:'2026-10-01 12:00', ts:1},
+    {...legacy.ept_history_v1[0], date:'2026-10-01 12:00', stationName:'Other', ts:2},
+    {...legacy.ept_history_v1[0], date:'2026-10-01 12:00', sessionId:'separate', ts:3}
+  ];
+  const app = boot({...legacy, ept_history_v1:rows});
+  assert.equal(app.read('historySessions().length'),3);
+  assert.equal(app.get('historySessions').querySelectorAll('[data-session]').length,3);
+  assert.deepEqual(app.read('historySessions().map(s => s.date)'),['2026-10-01 12:00','2026-10-01 12:00','2025-01-01 12:00']);
+  assert.match(app.get('historySummary').innerHTML,/Antal pass: <strong>3/);
+});
+test('selected session details, cancelling deletion, and deleting only its rows persist', async () => {
+  let confirmed = false;
+  const rows = [
+    {...legacy.ept_history_v1[0],sessionId:'one'},
+    {...legacy.ept_history_v1[0],sessionId:'one',stationName:'Other'},
+    {...legacy.ept_history_v1[0],sessionId:'two'}
+  ];
+  const app = boot({...legacy,ept_history_v1:rows},{confirm:() => confirmed});
+  await app.get('historySessions').querySelectorAll('[data-session]')[0].click();
+  assert.match(app.get('historyDetails').innerHTML,/Other/);
+  await app.get('historyDeleteBtn').click();
+  assert.deepEqual(app.read('state.history'),rows);
+  confirmed = true;
+  await app.get('historyDeleteBtn').click();
+  assert.deepEqual(app.read('state.history'),[rows[2]]);
+  assert.deepEqual(JSON.parse(app.storage.get('ept_history_v1')),[rows[2]]);
+  assert.deepEqual(app.read('state.plans'),legacy.ept_plans_v1);
+  assert.deepEqual(app.read('state.stations'),legacy.ept_stations_v1);
+  const reload = boot(Object.fromEntries([...app.storage].map(([k,v]) => [k,JSON.parse(v)])));
+  assert.deepEqual(reload.read('state.history'),[rows[2]]);
+  assert.match(app.get('historySummary').innerHTML,/Antal pass: <strong>1/);
+});
+test('historical strength keeps editable plan values, selected date, and prevents duplicate submit', async () => {
+  const app = boot(legacy);
+  await historical(app);
+  const weight = app.get('historicalItems').querySelectorAll('[data-hidx]').find(i => i.dataset.field === 'weight');
+  assert.equal(weight.value,'60');
+  weight.value = '55';
+  await app.get('historicalForm').fire('submit');
+  await app.get('historicalForm').fire('submit');
+  assert.equal(app.read('state.history.length'),2);
+  const row = app.read('state.history[1]');
+  assert.equal(row.date,'2026-02-03 12:00');
+  assert.equal(row.weight,55);
+  assert.equal(row.durationMin,42);
+  assert.equal(row.ts,new Date('2026-02-03T12:00').getTime());
+  assert.ok(row.sessionId);
+  assert.equal(app.read('state.plans[0].items[0].weight'),60);
+  assert.match(app.get('historySummary').innerHTML,/42 min/);
+});
+test('duration prefill uses newest matching workout date and switches with plan', async () => {
+  const app = boot({...legacy,ept_history_v1:[
+    {...legacy.ept_history_v1[0],date:'2026-01-01 12:00',durationMin:20,ts:999},
+    {...legacy.ept_history_v1[0],date:'2026-09-01 12:00',durationMin:55,ts:1},
+    {...legacy.ept_history_v1[0],date:'2026-10-01 12:00',planName:'Other',durationMin:99}
+  ]});
+  await app.get('historyAddBtn').click();
+  assert.equal(Number(app.get('historicalDuration').value),55);
+  app.run("state.plans.push({id:'other',name:'Other',items:state.plans[0].items})");
+  app.get('historicalPlan').value = 'other';
+  await app.get('historicalPlan').fire('change');
+  assert.equal(Number(app.get('historicalDuration').value),99);
+});
+test('missing strength values and duration stay empty; cancelling creates nothing', async () => {
+  const app = boot({...legacy,ept_plans_v1:[{id:'p',name:'Pass A',items:[{stationId:'s'}]}]});
+  await app.get('historyAddBtn').click();
+  assert.equal(app.get('historicalDuration').value,'');
+  assert.ok(app.get('historicalItems').querySelectorAll('[data-hidx]').every(i => i.value === ''));
+  await app.get('historicalCancel').click();
+  await app.get('historicalForm').fire('submit');
+  assert.deepEqual(app.read('state.history'),legacy.ept_history_v1);
+  await historical(app,'2026-01-02','');
+  await app.get('historicalForm').fire('submit');
+  assert.equal(app.read('state.history.at(-1).weight'),'');
+  assert.equal(app.read('state.history.at(-1).durationMin'),null);
+});
+test('historical cardio and mixed workouts validate, persist, and roundtrip JSON with settings', async () => {
+  for (const mixed of [false,true]) {
+    const app = boot({...legacy,ept_settings_v1:{theme:'dark'}});
+    await addCardio(app);
+    if (!mixed) app.run('state.plans[0].items.shift()');
+    await historical(app);
+    const values = {hours:'1',minutes:'22',seconds:'33',distanceKm:'9.25',comment:'Great <run>'};
+    for (const input of app.get('historicalItems').querySelectorAll('[data-hidx]')) {
+      if (input.dataset.field in values) input.value = values[input.dataset.field];
+    }
+    const seconds = app.get('historicalItems').querySelectorAll('[data-hidx]').find(i => i.dataset.field === 'seconds');
+    seconds.value = '60';
+    await app.get('historicalForm').fire('submit');
+    assert.equal(app.read('state.history.length'),1);
+    seconds.value = '33';
+    await app.get('historicalForm').fire('submit');
+    const added = app.read('state.history.filter(r => r.sessionId)');
+    assert.equal(added.length,mixed ? 2 : 1);
+    assert.equal(new Set(added.map(r => r.sessionId)).size,1);
+    const cardio = added.find(r => r.type === 'cardio');
+    assert.equal(cardio.distanceKm,9.25);
+    assert.equal(cardio.seconds,33);
+    assert.equal(cardio.comment,values.comment);
+    assert.match(app.get('historyDetails').innerHTML,/&lt;run&gt;/);
+    const reload = boot(Object.fromEntries([...app.storage].map(([k,v]) => [k,JSON.parse(v)])));
+    assert.deepEqual(reload.read('state.history'),app.read('state.history'));
+    await app.get('exportAllBtn').click();
+    const backup = await app.downloads.at(-1).text();
+    const restored = boot(legacy);
+    restored.get('importAllFile').files = [{text:async () => backup}];
+    await restored.get('importAllFile').fire('change');
+    assert.deepEqual(restored.read('state.history'),app.read('state.history'));
+    assert.deepEqual(JSON.parse(restored.storage.get('ept_settings_v1')),{theme:'dark'});
+  }
+});
+test('normally recorded duration is stored for later prefill', async () => {
+  const app = boot(legacy);
+  app.run('state.workout.startedAt = Date.now() - 35 * 60000');
+  await app.get('workoutFinishBtn').click();
+  assert.equal(app.read('state.history[0].durationMin'),35);
+  await app.get('historyAddBtn').click();
+  assert.equal(Number(app.get('historicalDuration').value),35);
 });

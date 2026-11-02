@@ -9,6 +9,20 @@
   --good:#34d399;
 }
 
+#historySessions{
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#historySessions button{
+  text-align: left;
+  white-space: normal;
+}
+#historySessions button[aria-pressed="true"]{
+  border-color: var(--primary);
+  background: rgba(96,165,250,.15);
+}
+
 *{ box-sizing:border-box; }
 html,body{ height:100%; }
 body{

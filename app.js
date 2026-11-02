@@ -492,11 +492,13 @@ workoutFinishBtn.addEventListener("click", () => {
 
   const now = new Date();
   const date = formatDateRoundedToMinute(now);
+  const sessionId = uid();
 
   // Spara en rad per station (med planens värden)
   p.items.forEach((it, idx) => {
     const st = state.stations.find(s => s.id === it.stationId);
     state.history.unshift({
+      sessionId, planId: p.id, durationMin: totalMinutes,
       ts: now.getTime(),
       date,
       planName: p.name,
@@ -606,6 +608,108 @@ function renderWorkoutChecklist(){
     });
   });
 }
+
+
+// Explicit identity for new sessions; preserve legacy date/name grouping.
+const sessionKey = r => r.sessionId ? 'id:' + r.sessionId : JSON.stringify([r.date, r.planName]);
+const historyTime = r => parseSvDateToDate(r.date)?.getTime() ?? r.ts ?? 0;
+function historySessions(){
+  const groups = new Map();
+  for (const row of state.history){
+    const key = sessionKey(row);
+    if (!groups.has(key)) groups.set(key, {...row, key, rows:[]});
+    groups.get(key).rows.push(row);
+  }
+  return [...groups.values()].sort((a,b) => historyTime(b)-historyTime(a));
+}
+let selectedSessionKey = null;
+const sessionList = document.getElementById('historySessions');
+const selection = document.getElementById('historySelection');
+function renderSessionList(){
+  const sessions = historySessions();
+  sessionList.innerHTML = sessions.length ? sessions.map((s,i) =>
+    '<button type="button" class="ghost" data-session="'+i+'" aria-pressed="'+(s.key === selectedSessionKey)+'">'+escapeHtml(s.date)+' · '+escapeHtml(s.planName)+'</button>').join('') : '<div class="muted">Inga registrerade pass.</div>';
+  sessionList.querySelectorAll('[data-session]').forEach(btn => btn.addEventListener('click', () => {
+    selectedSessionKey = sessions[Number(btn.dataset.session)].key;
+    renderSessionList();
+  }));
+  const selected = sessions.find(s => s.key === selectedSessionKey);
+  selection.hidden = !selected;
+  document.getElementById('historySelectionTitle').textContent = selected ? selected.date+' · '+selected.planName : '';
+  document.getElementById('historyDetails').innerHTML = selected ? '<p>Total tid: '+escapeHtml(selected.durationMin ?? '—')+' min</p>' + selected.rows.map(r =>
+    '<div class="item"><div><strong>'+escapeHtml(r.stationName)+'</strong><div>'+(stationTypeOf(r) === 'cardio' ?
+      formatCardioDuration(r)+' · '+escapeHtml(r.distanceKm)+' km · '+escapeHtml(r.comment) :
+      escapeHtml(r.weight)+' kg · '+escapeHtml(r.sets)+' set · '+escapeHtml(r.reps)+' reps')+'</div></div></div>').join('') : '';
+}
+document.getElementById('historyDeleteBtn').addEventListener('click', () => {
+  const selected = historySessions().find(s => s.key === selectedSessionKey);
+  if (!selected || !confirm('Ta bort passet ”'+selected.planName+'” ('+selected.date+')? Detta kan inte ångras.')) return;
+  const next = state.history.filter(r => sessionKey(r) !== selected.key);
+  try { save(LS.history, next); } catch { alert('Kunde inte ta bort passet. Försök igen.'); return; }
+  state.history = next;
+  selectedSessionKey = null;
+  renderHistory();
+});
+const historicalForm = document.getElementById('historicalForm');
+const historicalPlan = document.getElementById('historicalPlan');
+const historicalDate = document.getElementById('historicalDate');
+const historicalDuration = document.getElementById('historicalDuration');
+const historicalItems = document.getElementById('historicalItems');
+let historicalDraft = null;
+function renderHistoricalItems(){
+  const p = state.plans.find(p => p.id === historicalPlan.value);
+  historicalDraft = p ? {planId:p.id, items:p.items.map(it => ({...it}))} : null;
+  const latest = p && historySessions().find(s => (s.planId ? s.planId === p.id : s.planName === p.name) && s.durationMin != null && s.durationMin !== '');
+  historicalDuration.value = latest ? latest.durationMin : '';
+  historicalItems.innerHTML = p ? p.items.map((it,idx) => {
+    const st = state.stations.find(s => s.id === it.stationId);
+    return '<div class="card"><h3>'+escapeHtml(st?.name ?? '(saknad station)')+'</h3>' +
+      (stationTypeOf(st) === 'cardio' ? cardioInputs(cardioValues(), 'data-hidx="'+idx+'"') : '<div class="grid">'+
+        [['weight','Vikt (kg)',0,'any'],['sets','Set',1,1],['reps','Reps',1,1]].map(([field,label,min,step]) =>
+          '<label>'+label+'<input data-hidx="'+idx+'" data-field="'+field+'" type="number" min="'+min+'" step="'+step+'" value="'+escapeHtml(it[field] ?? '')+'"></label>').join('')+'</div>')+'</div>';
+  }).join('') : '';
+  document.getElementById('historicalStatus').textContent = !p || !p.items.length ? 'Välj ett pass med stationer innan du sparar.' : '';
+}
+document.getElementById('historyAddBtn').addEventListener('click', () => {
+  historicalForm.hidden = false;
+  const now = new Date();
+  historicalDate.value = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+  historicalPlan.innerHTML = state.plans.map(p => '<option value="'+escapeHtml(p.id)+'">'+escapeHtml(p.name)+'</option>').join('');
+  historicalPlan.value = state.plans[0]?.id ?? '';
+  renderHistoricalItems();
+});
+historicalPlan.addEventListener('change', renderHistoricalItems);
+document.getElementById('historicalCancel').addEventListener('click', () => { historicalForm.hidden = true; historicalDraft = null; });
+historicalForm.addEventListener('submit', e => {
+  e.preventDefault();
+  const p = state.plans.find(p => p.id === historicalDraft?.planId);
+  const date = historicalDate.value+' 12:00';
+  const parsed = parseSvDateToDate(date);
+  if (!p || !historicalDraft.items.length || !/^\d{4}-\d{2}-\d{2}$/.test(historicalDate.value) || !parsed) return;
+  if (!historicalDuration.reportValidity()) return;
+  const items = historicalDraft.items.map(it => ({...it}));
+  for (const input of historicalItems.querySelectorAll('[data-hidx]')){
+    if (!input.reportValidity()) return;
+    items[Number(input.dataset.hidx)][input.dataset.field] = input.dataset.field === 'comment' || input.value === '' ? input.value : Number(input.value);
+  }
+  const sessionId = uid();
+  const rows = items.map(it => {
+    const st = state.stations.find(s => s.id === it.stationId);
+    const cardio = stationTypeOf(st) === 'cardio';
+    return {sessionId, planId:p.id, ts:parsed.getTime(), date, planName:p.name,
+      durationMin:historicalDuration.value === '' ? null : Number(historicalDuration.value), stationName:st?.name ?? '(saknad station)',
+      ...(cardio ? {type:'cardio', ...cardioValues(it)} : {}),
+      weight:cardio ? '' : it.weight ?? '', sets:cardio ? '' : it.sets ?? '', reps:cardio ? '' : it.reps ?? ''};
+  });
+  const next = [...rows, ...state.history].sort((a,b) => historyTime(b)-historyTime(a));
+  try { save(LS.history, next); }
+  catch { document.getElementById('historicalStatus').textContent = 'Kunde inte spara. Försök igen.'; return; }
+  state.history = next;
+  historicalDraft = null; // A repeated submit cannot insert the same draft twice.
+  historicalForm.hidden = true;
+  selectedSessionKey = sessionKey(rows[0]);
+  renderHistory();
+});
 
 // ---------- Historik ----------
 const exportCsvBtn = document.getElementById("exportCsvBtn");
@@ -857,6 +961,16 @@ importAllFile.addEventListener("change", async () => {
     save(LS.plans, state.plans);
     save(LS.history, state.history);
 
+    // Restore app settings when supplied, leaving unrelated/local-only keys intact.
+    for (const [key, value] of Object.entries(data.settings ?? {})){
+      if (key.startsWith("ept_") && !Object.values(LS).includes(key)) save(key, value);
+    }
+    for (const [key, value] of Object.entries(data.localStorage ?? {})){
+      if (key.startsWith("ept_") && !Object.values(LS).includes(key) && typeof value === "string"){
+        localStorage.setItem(key, value);
+      }
+    }
+
     // uppdatera UI
     renderStations();
     renderPlanSelectors(true);
@@ -892,7 +1006,7 @@ rebuildFromHistoryBtn.addEventListener("click", () => {
   const stationKey = r => `${stationTypeOf(r)}__${r.stationName ?? r.name}`;
   const nameToId = new Map(state.stations.map(s => [stationKey(s), s.id]));
 
-  for (const r of state.history){
+  for (const r of state.history.slice().sort((a,b) => historyTime(b)-historyTime(a))){
     const name = (r.stationName || "").trim();
     if (!name) continue;
 
@@ -916,7 +1030,7 @@ rebuildFromHistoryBtn.addEventListener("click", () => {
   const seen = new Set(); // `${planName}__${stationId}`
 
   // OBS: Om din history är newest-first så tar vi första förekomsten som “senaste värden”.
-  for (const r of state.history){
+  for (const r of state.history.slice().sort((a,b) => historyTime(b)-historyTime(a))){
     const planName = (r.planName || "").trim();
     const stationName = (r.stationName || "").trim();
     if (!planName || !stationName) continue;
@@ -986,20 +1100,14 @@ function isoWeekKey(d){
 }
 
 function renderHistory(){
+  renderSessionList();
   // Summering
   if (historySummary){
     if (!state.history.length){
       historySummary.innerHTML = `<div class="muted">Ingen historik att summera ännu.</div>`;
     } else {
       // “Pass” = gruppera på (date + planName) – funkar med ditt format
-      const passMap = new Map(); // key -> {date, planName, durationMin, rows}
-      for (const r of state.history){
-        const key = `${r.date}__${r.planName}`;
-        if (!passMap.has(key)){
-          passMap.set(key, { date: r.date, planName: r.planName, durationMin: r.durationMin ?? null, rows: 0 });
-        }
-        passMap.get(key).rows++;
-      }
+      const passMap = new Map(historySessions().map(s => [s.key, s]));
 
       const passCount = passMap.size;
 
@@ -1055,10 +1163,10 @@ function renderHistory(){
   }
 
   const hasCardio = state.history.some(r => stationTypeOf(r) === "cardio");
-  const rows = state.history.map(r => `
+  const rows = state.history.slice().sort((a,b) => historyTime(b)-historyTime(a)).map(r => `
     <tr>
-      <td>${r.date}</td>
-      <td>${r.planName}</td>
+      <td>${escapeHtml(r.date)}</td>
+      <td>${escapeHtml(r.planName)}</td>
       <td>${escapeHtml(r.stationName)}</td>
       <td>${r.weight}</td>
       <td>${r.sets}</td>

@@ -80,3 +80,25 @@ Referenser: [Web Share-specifikationen](https://www.w3.org/TR/web-share/) och
 Automatiska tester simulerar delning, avbrott, nekad delning, saknat API,
 MIME-fallback, nedladdning, lagringsfel och dataoförändring. De kan inte bekräfta
 iOS delningsruta eller att en fil faktiskt hamnat i Filer.
+# Historik och efterregistrering
+
+I Historik visas alla registrerade pass med senaste träningsdatum först. Välj ett
+pass för att se stationerna och ta bort just det passet efter bekräftelse.
+”Registrera tidigare pass” öppnar ett formulär med datum, befintligt pass,
+justerbar total tid och redigerbara stationsvärden. Styrkevärden hämtas från
+planen; saknade värden lämnas tomma. Kondition registreras med timmar, minuter,
+sekunder, kilometer och valfri kommentar.
+
+Lagringen använder fortfarande `ept_history_v1` med en rad per station. Nya pass
+har gemensamt `sessionId`, `planId` och `durationMin`; även vanlig träning sparar
+nu sin beräknade total tid. Ingen migrering eller återställning krävs. JSON-backup
+bevarar dessa fält och återställer även medföljande appinställningar.
+
+Äldre rader grupperas enligt tidigare regel: exakt datum/tid och passnamn.
+Separata äldre pass med identiska värden kan därför inte skiljas åt. Saknad äldre
+träningstid kan inte återskapas. Efterregistrering väljer en dag, inte klockslag;
+datumet lagras med lokal tid 12:00 för att behålla befintligt datumformat.
+
+Kör `node --test app.test.cjs`. Testerna använder en minimal DOM-fixtur och kör
+appens riktiga händelsehanterare, localStorage-flöden och JSON-import/export.
+Visuell kontroll i riktig webbläsare ingår inte i dessa tester.

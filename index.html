@@ -158,6 +158,14 @@
     <!-- HISTORIK -->
     <section id="tab-history" class="panel">
       <h2>Historik</h2>
+<div class="card"><button id="historyAddBtn" class="primary" type="button">Registrera tidigare pass</button>
+<form id="historicalForm" hidden><h3>Registrera tidigare pass</h3><div class="grid">
+<label>Datum<input id="historicalDate" type="date" required></label>
+<label>Pass<select id="historicalPlan" required></select></label>
+<label>Total tid (minuter)<input id="historicalDuration" type="number" min="0" step="1"></label></div>
+<div id="historicalItems"></div><div class="actions"><button type="submit" class="primary">Spara pass</button><button id="historicalCancel" type="button" class="ghost">Avbryt</button></div><p id="historicalStatus" role="status"></p></form></div>
+<div id="historySessions" class="card list" aria-label="Registrerade pass"></div>
+<div id="historySelection" class="card" hidden><h3 id="historySelectionTitle"></h3><button id="historyDeleteBtn" class="danger" type="button">Ta bort valt pass</button><div id="historyDetails"></div></div>
 
       <div class="card">
         <div class="row">
