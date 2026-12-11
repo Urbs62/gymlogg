@@ -630,6 +630,8 @@ test('served frontend uses versioned assets, installation metadata and no offlin
   assert.equal(page.headers.get('cache-control'), 'private, no-store');
   const html = await page.text();
   assert.match(html, /apple-touch-icon/);
+  assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes">/);
+  assert.match(html, /<link rel="manifest" href="\.\/manifest\.webmanifest" crossorigin="use-credentials">/);
   const asset = html.match(/src="\.\/(sync\.js\?v=[a-f0-9]{16})"/)[1];
   assert.equal((await app.send('/' + asset)).status, 200);
   const manifest = await (await app.send('/manifest.webmanifest')).json();
