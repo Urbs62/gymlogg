@@ -9,6 +9,69 @@ Set `PORT`, `GYMLOGG_DB_PATH` and `GYMLOGG_ORIGIN` before running
 `node vps/app.mjs`. For production the origin is `https://gym.sandlund.org`.
 Use an out-of-repository database path.
 
+## Production and migration closure
+
+Ett Pass Till 2.0.0 runs at https://gym.sandlund.org on release
+`2.0.0-cf661eb`. The unprivileged `gymlogg-production.service` uses Node 24
+and binds to `127.0.0.1:33302`. Nginx serves the dedicated HTTPS vhost with
+Let's Encrypt and Basic Auth. The application preserves same-origin
+validation, conditional writes and durable operation receipts. Production
+writes are enabled. The service and server configuration are separate from
+the application release.
+
+| Purpose | Production location |
+|---|---|
+| Versioned application and active symlink | `/opt/gymlogg-production/releases/` and `/opt/gymlogg-production/current` |
+| Persistent SQLite | `/var/lib/gymlogg-production/gymlogg.sqlite`, schema 1 |
+| Runtime configuration and write hold | `/etc/gymlogg-production/gymlogg.env` and `write-access.conf` in the same directory |
+| Deployment templates | [deployment](../deployment/) |
+
+Use the immutable release directory and switch `current` atomically before
+restarting GymLogg. Keep application state outside the release. A
+schema-compatible rollback switches `current` back and restarts only
+GymLogg. Validate Nginx configuration before any proxy change and check
+neighboring routes after a reload.
+
+The approved iPhone export was migrated transactionally at revision 2.
+SQLite, the API and the original source matched exactly, including order,
+legacy grouping, timestamps and raw localStorage provenance. The imported
+baseline contained 14 stations, 3 plans, 14 plan items, 25 workouts and
+267 history rows. The write-activation probe preserved those records.
+Owner activity was present in the final verified snapshot at revision 12,
+with 16 stations, 4 plans, 15 plan items, 27 workouts and 269 history rows.
+
+During owner acceptance, the installed iPhone app launched standalone,
+registered a workout and saved a readable JSON backup through Save to
+Files. A station created on desktop appeared after relaunch and sign-in
+on the phone. The iPhone's separate manifest requests still returned HTTP
+401 after the HTML correction. Basic Auth remains in front of the manifest
+and icons. The app has no service worker or offline mode. Changes from
+another device appear after a fresh load in 2.0.0. The refresh work is
+listed in the [2.1.0 backlog](../README.md#planerat-för-210).
+
+### Recovery points
+
+VPSOps owns the `gymlogg-production` manual backup, restricted SFTP
+transfer, workstation receipt and recovery runbooks. Both generations
+are retained under `E:\VPSBackup\verified\`.
+
+| Generation | Release | Revision | Archive SHA-256 |
+|---|---|---:|---|
+| `gymlogg-production-20261211-131813` | `2.0.0-82e7442` | 2 | `263746724f3863dd8a2eb4d144a9c03736c5376e0202c30f95297b3b5d7576d0` |
+| `gymlogg-production-20261211-154116` | `2.0.0-cf661eb` | 12 | `8c9f631918121fac29e1360bdb7a81a7ad826641338c233f6469f8ad513dbfaf` |
+
+Both workstation archives were restored in isolation. Member checksums,
+SQLite integrity, exact state and migration provenance, a fresh ETag
+generation, and API parity after restart passed. For a live recovery,
+apply both write holds before replacing state and preserve the existing
+database and sidecars. Restore the matching release and use the VPSOps
+workstation and disaster recovery procedures. Provision Basic Auth and
+TLS separately. Recurring backups remain deferred by owner decision.
+
+The GitHub Pages app is the legacy 1.15 deployment. Its public files
+matched the legacy `main` branch at closure. Keep VPS release integration
+separate from that branch.
+
 The same HTTP service serves the frontend at `/`. It generates asset URLs
 with content hashes and serves HTML, the manifest and API responses with
 `private, no-store`. The online-only frontend has no service worker

@@ -13,8 +13,21 @@ och välj **Spara i Filer**. Nedladdning och manuell kopiering finns också.
 JSON-import visar en förhandsgranskning och ber om bekräftelse innan
 serverns data ersätts.
 
-VPS-versionen kan läggas till på iPhones hemskärm och kräver en anslutning
-till servern. Se [server och tester](vps/README.md) för lokal körning.
+Produktionsversion 2.0.0 finns på [gym.sandlund.org](https://gym.sandlund.org).
+Logga in med det separata GymLogg-kontot. På iPhone öppnar du sidan i Safari,
+lägger till den på hemskärmen och startar appen från den nya ikonen. Ägaren
+verifierade att appen öppnas fristående, att ett pass sparat på iPhone visas
+i Historik och att en JSON-backup går att spara och öppna i Filer.
+
+Appen kräver en anslutning. Se [server, migrering och återställning](vps/README.md).
+
+### Planerat för 2.1.0
+
+- Lägg till en knapp för att hämta senaste data manuellt.
+- Utvärdera automatisk uppdatering när appen återupptas, med bevarade
+  osparade ändringar och pågående pass.
+
+I 2.0.0 visas ändringar från andra enheter när appen öppnas på nytt.
 
 ## Historisk dokumentation för GitHub Pages-versionen
 
