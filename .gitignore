@@ -1,0 +1,34 @@
+# Personal migration inputs and local exports
+ett-pass-till-backup*.json
+ett-pass-till-historik*.csv
+/personal-data/
+/exports/
+
+# SQLite and its sidecars
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+htpasswd
+.htpasswd*
+*.key
+*.pem
+
+# Scratch files and recovery archives
+/tmp/
+/backups/
+*.tmp
+*.log
+*.bak
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z

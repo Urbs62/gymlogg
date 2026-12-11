@@ -1,0 +1,29 @@
+[Unit]
+Description=Ett Pass Till (GymLogg Production)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gymlogg-production
+Group=gymlogg-production
+WorkingDirectory=/opt/gymlogg-production/current
+EnvironmentFile=/etc/gymlogg-production/gymlogg.env
+ExecStart=/usr/bin/node ./vps/app.mjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+StateDirectory=gymlogg-production
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,3 +1,3 @@
 // version.js
-window.EPT_VERSION = "1.15";
+window.EPT_VERSION = "2.0.0";
 

@@ -1,6 +1,23 @@
 # gymlogg
 Files for my Gym App Ett Pass Till
 
+## Ett Pass Till 2.0 på VPS
+
+Appen hämtar stationer, planer och historik från servern. Träningspass som
+pågår finns i minnet tills servern har bekräftat sparningen. Vid avbrott kan
+du försöka spara igen från samma sida.
+
+Öppna Historik och tryck på **Exportera ALLT (JSON)**. På iPhone hämtar det
+första trycket en backup från servern. Tryck sedan på **Dela backup (JSON)**
+och välj **Spara i Filer**. Nedladdning och manuell kopiering finns också.
+JSON-import visar en förhandsgranskning och ber om bekräftelse innan
+serverns data ersätts.
+
+VPS-versionen kan läggas till på iPhones hemskärm och kräver en anslutning
+till servern. Se [server och tester](vps/README.md) för lokal körning.
+
+## Historisk dokumentation för GitHub Pages-versionen
+
 Stationer kan vara styrka eller kondition. Äldre stationer utan typ räknas som
 styrka. Konditionsstationer använder manuellt angiven tid (timmar/minuter/sekunder),
 distans i kilometer och en valfri kommentar. Målvärden kan anges i passet och

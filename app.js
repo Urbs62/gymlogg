@@ -6,12 +6,6 @@ if (vEl) {
   vEl.textContent = `v${APP_VERSION}`;
 }
 
-const LS = {
-  stations: "ept_stations_v1",
-  plans: "ept_plans_v1",
-  history: "ept_history_v1",
-};
-
 // Missing types in older localStorage and backups always mean strength.
 const stationTypeOf = record => record?.type === "cardio" ? "cardio" : "strength";
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -36,32 +30,7 @@ function formatCardioDuration(record){
     .map(v => String(v).padStart(2, "0")).join(":");
 }
 
-const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
-
-function setVersionText(v){
-  const el = document.getElementById("appVersion");
-  if (el) el.textContent = `v${v}`;
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  // fallback
-  setVersionText(APP_VERSION);
-
-  // fråga service worker om version
-  if (navigator.serviceWorker?.controller) {
-    navigator.serviceWorker.addEventListener("message", (event) => {
-      if (event.data?.type === "SW_VERSION") {
-        setVersionText(event.data.value);
-      }
-    });
-    navigator.serviceWorker.controller.postMessage("GET_SW_VERSION");
-  }
-});
-
-document.addEventListener("DOMContentLoaded", () => {
-  const v = document.getElementById("appVersion");
-  if (v) v.textContent = `v${APP_VERSION}`;
-});
+const uid = () => crypto.randomUUID();
 
 function formatDateRoundedToMinute(d){
   const rounded = new Date(d);
@@ -81,18 +50,6 @@ function formatDateRoundedToMinute(d){
     hour: "2-digit",
     minute: "2-digit"
   });
-}
-
-function load(key, fallback){
-  try{
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  }catch{
-    return fallback;
-  }
-}
-function save(key, value){
-  localStorage.setItem(key, JSON.stringify(value));
 }
 
 // Read quoted fields, semicolons and line breaks produced by our CSV exporter.
@@ -122,14 +79,8 @@ function escapeCsv(v){
   return s;
 }
 
-const state = {
-  stations: load(LS.stations, []),
-  plans: load(LS.plans, []),  // {id,name,items:[{stationId, weight, sets, reps}]}
-  history: load(LS.history, []), // {ts, date, planName, stationName, weight, sets, reps}
-  workout: { planId: null, done: {}, startedAt: null }
-
-  // ---- tidigare kod  workout: { planId: null, done: {} } ----
-};
+const state = { stations: [], plans: [], history: [], settings: {},
+  workout: { done: {}, cardio: {}, startedAt: null, context: null } };
 
 // ---------- Tabs ----------
 const tabs = document.querySelectorAll(".tab");
@@ -177,7 +128,7 @@ stationType.addEventListener("change", updateStationTypeInputs);
 
 stationCancelBtn.addEventListener("click", () => clearStationForm());
 
-stationForm.addEventListener("submit", (e) => {
+stationForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const name = stationName.value.trim();
   if (!name) return;
@@ -188,17 +139,8 @@ stationForm.addEventListener("submit", (e) => {
 
   const id = stationId.value || uid();
 
-  const existingIdx = state.stations.findIndex(x => x.id === id);
-  const obj = { ...state.stations[existingIdx], id, name, type: stationType.value, defaultWeight: w, defaultSets: s, defaultReps: r };
-
-  if (existingIdx >= 0) state.stations[existingIdx] = obj;
-  else state.stations.push(obj);
-
-  save(LS.stations, state.stations);
-  clearStationForm();
-  renderStations();
-  renderPlanSelectors();
-  renderWorkoutSelectors();
+  if (await mutate("station.upsert", { id, name, type: stationType.value || "strength",
+    defaultWeight: w, defaultSets: s, defaultReps: r })) clearStationForm();
 });
 
 function clearStationForm(){
@@ -234,8 +176,8 @@ function renderStations(){
             <div class="meta">${meta || "—"}</div>
           </div>
           <div class="btns">
-            <button class="ghost" data-edit="${s.id}">Edit</button>
-            <button class="danger" data-del="${s.id}">Ta bort</button>
+            <button class="ghost" data-edit="${escapeHtml(s.id)}">Edit</button>
+            <button class="danger" data-del="${escapeHtml(s.id)}">Ta bort</button>
           </div>
         </div>
       `;
@@ -259,20 +201,7 @@ function renderStations(){
   });
 
   stationsList.querySelectorAll("[data-del]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.del;
-      // Ta bort station från plan-items också
-      state.stations = state.stations.filter(x => x.id !== id);
-      state.plans.forEach(p => p.items = p.items.filter(it => it.stationId !== id));
-
-      save(LS.stations, state.stations);
-      save(LS.plans, state.plans);
-      renderStations();
-      renderPlanSelectors();
-      renderPlanEditor();
-      renderWorkoutSelectors();
-      renderWorkoutChecklist();
-    });
+    btn.addEventListener("click", () => mutate("station.delete", { id: btn.dataset.del }));
   });
 }
 
@@ -286,17 +215,12 @@ const planAddStationSelect = document.getElementById("planAddStationSelect");
 const planAddStationBtn = document.getElementById("planAddStationBtn");
 const planItemsEditor = document.getElementById("planItemsEditor");
 
-planCreateForm.addEventListener("submit", (e) => {
+planCreateForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const name = planNameInput.value.trim();
   if (!name) return;
 
-  state.plans.push({ id: uid(), name, items: [] });
-  save(LS.plans, state.plans);
-  planNameInput.value = "";
-  renderPlanSelectors(true);
-  renderPlanEditor();
-  renderWorkoutSelectors();
+  if (await mutate("plan.upsert", { id: uid(), name, items: [] })) planNameInput.value = "";
 });
 
 planSelect.addEventListener("change", () => {
@@ -308,22 +232,14 @@ planRenameBtn.addEventListener("click", () => {
   if (!p) return;
   const newName = prompt("Nytt namn på plan:", p.name);
   if (!newName) return;
-  p.name = newName.trim();
-  save(LS.plans, state.plans);
-  renderPlanSelectors(true);
-  renderWorkoutSelectors();
-  renderHistory(); // planName visas där
+  if (newName.trim()) return savePlan(p, p.items, newName.trim());
 });
 
 planDeleteBtn.addEventListener("click", () => {
   const p = getSelectedPlan();
   if (!p) return;
   if (!confirm(`Ta bort "${p.name}"?`)) return;
-  state.plans = state.plans.filter(x => x.id !== p.id);
-  save(LS.plans, state.plans);
-  renderPlanSelectors(true);
-  renderPlanEditor();
-  renderWorkoutSelectors();
+  return mutate("plan.delete", { id: p.id });
 });
 
 planAddStationBtn.addEventListener("click", () => {
@@ -341,10 +257,12 @@ planAddStationBtn.addEventListener("click", () => {
     reps: st?.defaultReps ?? null
   };
   if (stationTypeOf(st) === "cardio") Object.assign(item, cardioValues());
-  p.items.push(item);
-  save(LS.plans, state.plans);
-  renderPlanEditor();
+  return savePlan(p, [...p.items, item]);
 });
+
+function savePlan(plan, items, name = plan.name, render = true){
+  return mutate("plan.upsert", { id: plan.id, name, items }, render);
+}
 
 function getSelectedPlan(){
   const id = planSelect.value;
@@ -363,7 +281,7 @@ function renderPlanSelectors(keepSelection=false){
     planSelect.appendChild(opt);
   });
   if (plansSorted.length){
-    planSelect.value = keepSelection && prev ? prev : plansSorted[0].id;
+    planSelect.value = keepSelection && plansSorted.some(p => p.id === prev) ? prev : plansSorted[0].id;
   }
 
   // station select (for adding)
@@ -382,7 +300,11 @@ function renderPlanSelectors(keepSelection=false){
   });
 }
 
+let planEditorVersion = 0;
+let planFieldWrites = Promise.resolve();
+
 function renderPlanEditor(){
+  const editorVersion = ++planEditorVersion;
   const p = getSelectedPlan();
   if (!p){
     planItemsEditor.innerHTML = `<div class="muted">Skapa en plan först.</div>`;
@@ -404,9 +326,9 @@ function renderPlanEditor(){
     return `
       <tr>
         <td>${escapeHtml(name)}</td>
-        <td><input data-pidx="${idx}" data-field="weight" type="number" step="0.5" min="0" value="${it.weight ?? ""}" placeholder="kg"></td>
-        <td><input data-pidx="${idx}" data-field="sets" type="number" step="1" min="1" value="${it.sets ?? ""}" placeholder="set"></td>
-        <td><input data-pidx="${idx}" data-field="reps" type="number" step="1" min="1" value="${it.reps ?? ""}" placeholder="reps"></td>
+        <td><input data-pidx="${idx}" data-field="weight" type="number" step="0.5" min="0" value="${escapeHtml(it.weight ?? "")}" placeholder="kg"></td>
+        <td><input data-pidx="${idx}" data-field="sets" type="number" step="1" min="1" value="${escapeHtml(it.sets ?? "")}" placeholder="set"></td>
+        <td><input data-pidx="${idx}" data-field="reps" type="number" step="1" min="1" value="${escapeHtml(it.reps ?? "")}" placeholder="reps"></td>
         <td><button class="danger" type="button" data-remove="${idx}">Ta bort</button></td>
       </tr>
     `;
@@ -433,19 +355,21 @@ function renderPlanEditor(){
     inp.addEventListener("input", () => {
       const idx = Number(inp.dataset.pidx);
       const field = inp.dataset.field;
-      if (cardioFields.includes(field) && !inp.reportValidity()) return;
+      if (!inp.reportValidity()) return;
       const val = field === "comment" ? inp.value : inp.value === "" ? null : Number(inp.value);
-      p.items[idx][field] = val;
-      save(LS.plans, state.plans);
+      planFieldWrites = planFieldWrites.then(async () => {
+        const current = getSelectedPlan();
+        if (editorVersion !== planEditorVersion || current?.id !== p.id) return;
+        const items = current.items.map((item, index) => index === idx ? {...item, [field]: val} : item);
+        if (!await savePlan(current, items, current.name, false)) renderPlanEditor();
+      });
+      return planFieldWrites;
     });
   });
-
-  planItemsEditor.querySelectorAll("[data-remove]").forEach(btn => {
+  planItemsEditor.querySelectorAll("button[data-remove]").forEach(btn => {
     btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.remove);
-      p.items.splice(idx, 1);
-      save(LS.plans, state.plans);
-      renderPlanEditor();
+      const current = getSelectedPlan();
+      if (current?.id === p.id) return savePlan(current, current.items.filter((_, index) => index !== Number(btn.dataset.remove)));
     });
   });
 }
@@ -457,77 +381,121 @@ const workoutChecklist = document.getElementById("workoutChecklist");
 const workoutFinishBtn = document.getElementById("workoutFinishBtn");
 const workoutResetBtn = document.getElementById("workoutResetBtn");
 
-workoutLoadBtn.addEventListener("click", () => {
-  state.workout.planId = workoutPlanSelect.value || null;
-  state.workout.done = {};
-  state.workout.cardio = {};
-  state.workout.startedAt = Date.now();   // <-- NY
-  renderWorkoutChecklist();
-});
+function workoutContext(plan){
+  return plan && { plan: structuredClone(plan),
+    stations: plan.items.map(item => structuredClone(state.stations.find(st => st.id === item.stationId))) };
+}
 
-workoutResetBtn.addEventListener("click", () => {
-  state.workout.done = {};
-  state.workout.cardio = {};
-  state.workout.startedAt = Date.now(); // starta om tiden vid reset
+function beginWorkout(planId){
+  if (!etag || busy || pendingWorkout) return;
+  const plan = state.plans.find(p => p.id === planId);
+  const context = workoutContext(plan);
+  state.workout = { done: {}, cardio: {}, startedAt: plan ? Date.now() : null, context };
+  showStatus("");
   renderWorkoutChecklist();
-});
+}
 
-workoutFinishBtn.addEventListener("click", () => {
-  const p = getWorkoutPlan();
-  if (!p) return;
- 
-  // Validate before writing any history; incomplete/invalid cardio entries stay editable.
+workoutLoadBtn.addEventListener("click", () => beginWorkout(workoutPlanSelect.value));
+workoutResetBtn.addEventListener("click", () => beginWorkout(
+  state.workout.context?.plan.id ?? workoutPlanSelect.value
+));
+
+function workoutEntry(item, station, values = item){
+  const strength = Object.fromEntries(["weight", "sets", "reps"].map(key =>
+    [key, values[key] === "" || values[key] == null ? "" : Number(values[key])]));
+  return { stationId: item.stationId,
+    ...(stationTypeOf(station) === "cardio" ? cardioValues(values) : strength) };
+}
+
+function lockWorkoutDraft(){
+  workoutChecklist.inert = pendingWorkout?.mode === "live";
+  historicalItems.inert = pendingWorkout?.mode === "historical";
+  historicalDate.disabled = historicalDuration.disabled = historicalPlan.disabled = historicalItems.inert;
+}
+
+function currentWorkoutContext(draft){
+  return workoutContext(state.plans.find(p => p.id === draft.payload.planId));
+}
+
+function compatibleWorkout(before, current){
+  return current?.plan.items.length === before.plan.items.length && current.plan.items.every((item, index) =>
+    item.stationId === before.plan.items[index].stationId && current.stations[index] &&
+    stationTypeOf(current.stations[index]) === stationTypeOf(before.stations[index]));
+}
+
+async function submitWorkout(mode, context, payload){
+  if (busy || (pendingWorkout && pendingWorkout.mode !== mode)) return false;
+  pendingWorkout ??= { mode, context, payload, operationId: uid(), expected: etag, uncertain: false };
+  const draft = pendingWorkout;
+  lockWorkoutDraft();
+  const saved = await runChange(async () => {
+    if (draft.uncertain) {
+      try {
+        const { data: receipt } = await api("operations/" + draft.operationId);
+        if (receipt.operationId !== draft.operationId || !Number.isSafeInteger(receipt.revision)) {
+          throw new Error("Ogiltigt kvitto.");
+        }
+        try { await refresh(); } catch { reloadState.hidden = false; }
+        return;
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+    const current = currentWorkoutContext(draft);
+    if (!draft.uncertain && JSON.stringify(current) !== JSON.stringify(draft.context)) {
+      if (!compatibleWorkout(draft.context, current) ||
+          !confirm("Planen har ändrats. Vill du spara passet med dina angivna värden i den uppdaterade planen?")) {
+        throw Object.assign(new Error("Changed plan"), { status: 409 });
+      }
+    }
+    try {
+      const result = await post("mutations", JSON.stringify({
+        operationId: draft.operationId, action: "workout.register", payload: draft.payload
+      }), { "If-Match": draft.expected });
+      applyState(result.data.state, result.etag);
+    } catch (error) {
+      draft.uncertain = !error.status || error.status >= 500;
+      throw error;
+    }
+  }, mode === "live" ? showStatus : message => {
+    syncStatus.textContent = message;
+    document.getElementById("historicalStatus").textContent = message;
+  });
+  if (saved || !draft.uncertain) pendingWorkout = null;
+  lockWorkoutDraft();
+  if (!saved && !draft.uncertain &&
+      JSON.stringify(currentWorkoutContext(draft)) !== JSON.stringify(draft.context)) {
+    showStatus("Planen har ändrats. Passet är kvar här. Kontrollera värdena innan du försöker igen.");
+  }
+  return saved;
+}
+
+workoutFinishBtn.addEventListener("click", async () => {
+  if (!etag || busy) return;
+  const context = state.workout.context || workoutContext(getWorkoutPlan());
+  const plan = context?.plan;
+  if (!plan?.items.length) return;
   for (const input of workoutChecklist.querySelectorAll("[data-cardio-idx]")) {
     if (!input.reportValidity()) return;
   }
-  const started = state.workout.startedAt;
-  const ended = Date.now();
-
-  // total tid i minuter, avrundat till närmaste minut (du kan ändra till floor om du vill)
-  const totalMinutes = started ? Math.round((ended - started) / 60000) : null;
-
-  const totalText = totalMinutes == null
-    ? ""
-    : `\nTotal tid: ${totalMinutes} min.`;
-
+  state.workout.context = context;
   const now = new Date();
-  const date = formatDateRoundedToMinute(now);
-  const sessionId = uid();
-
-  // Spara en rad per station (med planens värden)
-  p.items.forEach((it, idx) => {
-    const st = state.stations.find(s => s.id === it.stationId);
-    state.history.unshift({
-      sessionId, planId: p.id, durationMin: totalMinutes,
-      ts: now.getTime(),
-      date,
-      planName: p.name,
-      stationName: st?.name ?? "(saknad station)",
-      ...(stationTypeOf(st) === "cardio"
-        ? { type: "cardio", ...cardioValues(state.workout.cardio?.[idx] ?? it) }
-        : {}),
-      weight: stationTypeOf(st) === "cardio" ? "" : it.weight ?? "",
-      sets: stationTypeOf(st) === "cardio" ? "" : it.sets ?? "",
-      reps: stationTypeOf(st) === "cardio" ? "" : it.reps ?? ""
-    });
-  });
-
-  save(LS.history, state.history);
-
-  // Efter avslut: nollställ checklista men behåll plan-val
-  state.workout.done = {};
-  state.workout.cardio = {};
+  const started = state.workout.startedAt;
+  const payload = {
+    sessionId: uid(), planId: plan.id, durationMin: started == null ? null : Math.round((now.getTime() - started) / 60000),
+    ts: now.getTime(), date: formatDateRoundedToMinute(now), mode: "live", entries: plan.items.map((item, index) =>
+      workoutEntry(item, context.stations[index], state.workout.cardio[index] ?? item))
+  };
+  const duration = pendingWorkout ? pendingWorkout.payload.durationMin : payload.durationMin;
+  if (!await submitWorkout("live", context, payload)) return;
+  state.workout = { done: {}, cardio: {}, startedAt: null, context: null };
+  showStatus(duration == null ? "Passet sparades." : "Passet sparades. Total tid: " + duration + " min.");
   renderWorkoutChecklist();
-
-  // hoppa till Historik
-  alert(`Passet "${p.name}" sparat i historiken.${totalText}`);
-
   document.querySelector('.tab[data-tab="history"]').click();
 });
 
 function getWorkoutPlan(){
-  const id = state.workout.planId || workoutPlanSelect.value;
-  return state.plans.find(p => p.id === id) || null;
+  return state.workout.context?.plan ?? state.plans.find(p => p.id === workoutPlanSelect.value);
 }
 
 function renderWorkoutSelectors(){
@@ -541,7 +509,7 @@ function renderWorkoutSelectors(){
     workoutPlanSelect.appendChild(opt);
   });
   if (plansSorted.length){
-    workoutPlanSelect.value = prev || plansSorted[0].id;
+    workoutPlanSelect.value = plansSorted.some(p => p.id === prev) ? prev : plansSorted[0].id;
   }
 }
 
@@ -557,7 +525,7 @@ function renderWorkoutChecklist(){
   }
 
   const html = p.items.map((it, idx) => {
-    const st = state.stations.find(s => s.id === it.stationId);
+    const st = state.workout.context ? state.workout.context.stations[idx] : state.stations.find(s => s.id === it.stationId);
     const name = st?.name ?? "(saknad station)";
     const done = !!state.workout.done[idx];
     const badge = done ? `<span class="badge done">Klar</span>` : `<span class="badge">Pågår</span>`;
@@ -578,9 +546,9 @@ function renderWorkoutChecklist(){
           </div>
     
           ${stationTypeOf(st) === "cardio" ? cardioInputs(state.workout.cardio?.[idx] ?? it, `data-cardio-idx="${idx}"`) : `<div class="workout-stats">
-            <span class="workout-stat">Vikt: ${it.weight ?? "—"}</span>
-            <span class="workout-stat">Set: ${it.sets ?? "—"}</span>
-            <span class="workout-stat">Reps: ${it.reps ?? "—"}</span>
+            <span class="workout-stat">Vikt: ${escapeHtml(it.weight ?? "—")}</span>
+            <span class="workout-stat">Set: ${escapeHtml(it.sets ?? "—")}</span>
+            <span class="workout-stat">Reps: ${escapeHtml(it.reps ?? "—")}</span>
           </div>`}
         </div>
       </div>
@@ -592,7 +560,8 @@ function renderWorkoutChecklist(){
   workoutChecklist.querySelectorAll("[data-cardio-idx]").forEach(input => {
     input.addEventListener("input", () => {
       const idx = Number(input.dataset.cardioIdx);
-      state.workout.cardio ??= {};
+      state.workout.context ??= workoutContext(p);
+      state.workout.startedAt ??= Date.now();
       state.workout.cardio[idx] ??= cardioValues(p.items[idx]);
       state.workout.cardio[idx][input.dataset.field] = input.dataset.field === "comment"
         ? input.value : input.value === "" ? "" : Number(input.value);
@@ -602,6 +571,8 @@ function renderWorkoutChecklist(){
   workoutChecklist.querySelectorAll('input[type="checkbox"][data-widx]').forEach(cb => {
     cb.addEventListener("change", () => {
       const idx = Number(cb.dataset.widx);
+      state.workout.context ??= workoutContext(p);
+      state.workout.startedAt ??= Date.now();
       state.workout.done[idx] = cb.checked;
       // re-render bara för badge (enkel lösning)
       renderWorkoutChecklist();
@@ -641,14 +612,13 @@ function renderSessionList(){
       formatCardioDuration(r)+' · '+escapeHtml(r.distanceKm)+' km · '+escapeHtml(r.comment) :
       escapeHtml(r.weight)+' kg · '+escapeHtml(r.sets)+' set · '+escapeHtml(r.reps)+' reps')+'</div></div></div>').join('') : '';
 }
-document.getElementById('historyDeleteBtn').addEventListener('click', () => {
+document.getElementById('historyDeleteBtn').addEventListener('click', async () => {
   const selected = historySessions().find(s => s.key === selectedSessionKey);
   if (!selected || !confirm('Ta bort passet ”'+selected.planName+'” ('+selected.date+')? Detta kan inte ångras.')) return;
-  const next = state.history.filter(r => sessionKey(r) !== selected.key);
-  try { save(LS.history, next); } catch { alert('Kunde inte ta bort passet. Försök igen.'); return; }
-  state.history = next;
-  selectedSessionKey = null;
-  renderHistory();
+  if (await mutate("workout.delete", { sessionKey: selected.key })) {
+    selectedSessionKey = null;
+    renderHistory();
+  }
 });
 const historicalForm = document.getElementById('historicalForm');
 const historicalPlan = document.getElementById('historicalPlan');
@@ -658,7 +628,7 @@ const historicalItems = document.getElementById('historicalItems');
 let historicalDraft = null;
 function renderHistoricalItems(){
   const p = state.plans.find(p => p.id === historicalPlan.value);
-  historicalDraft = p ? {planId:p.id, items:p.items.map(it => ({...it}))} : null;
+  historicalDraft = workoutContext(p);
   const latest = p && historySessions().find(s => (s.planId ? s.planId === p.id : s.planName === p.name) && s.durationMin != null && s.durationMin !== '');
   historicalDuration.value = latest ? latest.durationMin : '';
   historicalItems.innerHTML = p ? p.items.map((it,idx) => {
@@ -671,6 +641,7 @@ function renderHistoricalItems(){
   document.getElementById('historicalStatus').textContent = !p || !p.items.length ? 'Välj ett pass med stationer innan du sparar.' : '';
 }
 document.getElementById('historyAddBtn').addEventListener('click', () => {
+  if (busy || pendingWorkout || historicalDraft) return;
   historicalForm.hidden = false;
   const now = new Date();
   historicalDate.value = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
@@ -679,35 +650,31 @@ document.getElementById('historyAddBtn').addEventListener('click', () => {
   renderHistoricalItems();
 });
 historicalPlan.addEventListener('change', renderHistoricalItems);
-document.getElementById('historicalCancel').addEventListener('click', () => { historicalForm.hidden = true; historicalDraft = null; });
-historicalForm.addEventListener('submit', e => {
+document.getElementById('historicalCancel').addEventListener('click', () => { if (!busy && !pendingWorkout) { historicalForm.hidden = true; historicalDraft = null; } });
+historicalForm.addEventListener('submit', async e => {
   e.preventDefault();
-  const p = state.plans.find(p => p.id === historicalDraft?.planId);
+  if (!etag || busy) return;
+  const p = historicalDraft?.plan;
   const date = historicalDate.value+' 12:00';
   const parsed = parseSvDateToDate(date);
-  if (!p || !historicalDraft.items.length || !/^\d{4}-\d{2}-\d{2}$/.test(historicalDate.value) || !parsed) return;
+  if (!p || !p.items.length || !/^\d{4}-\d{2}-\d{2}$/.test(historicalDate.value) || !parsed) return;
   if (!historicalDuration.reportValidity()) return;
-  const items = historicalDraft.items.map(it => ({...it}));
+  const items = p.items.map(it => ({...it}));
   for (const input of historicalItems.querySelectorAll('[data-hidx]')){
     if (!input.reportValidity()) return;
     items[Number(input.dataset.hidx)][input.dataset.field] = input.dataset.field === 'comment' || input.value === '' ? input.value : Number(input.value);
   }
-  const sessionId = uid();
-  const rows = items.map(it => {
-    const st = state.stations.find(s => s.id === it.stationId);
-    const cardio = stationTypeOf(st) === 'cardio';
-    return {sessionId, planId:p.id, ts:parsed.getTime(), date, planName:p.name,
-      durationMin:historicalDuration.value === '' ? null : Number(historicalDuration.value), stationName:st?.name ?? '(saknad station)',
-      ...(cardio ? {type:'cardio', ...cardioValues(it)} : {}),
-      weight:cardio ? '' : it.weight ?? '', sets:cardio ? '' : it.sets ?? '', reps:cardio ? '' : it.reps ?? ''};
-  });
-  const next = [...rows, ...state.history].sort((a,b) => historyTime(b)-historyTime(a));
-  try { save(LS.history, next); }
-  catch { document.getElementById('historicalStatus').textContent = 'Kunde inte spara. Försök igen.'; return; }
-  state.history = next;
-  historicalDraft = null; // A repeated submit cannot insert the same draft twice.
+  const payload = { sessionId: uid(), planId: p.id, ts: parsed.getTime(), date, mode: "historical",
+    durationMin: historicalDuration.value === '' ? null : Number(historicalDuration.value),
+    entries: items.map((item, index) => workoutEntry(item, historicalDraft.stations[index])) };
+  const registeredId = pendingWorkout?.payload.sessionId ?? payload.sessionId;
+  if (!await submitWorkout("historical", historicalDraft, payload)) {
+    document.getElementById("historicalStatus").textContent = syncStatus.textContent;
+    return;
+  }
+  historicalDraft = null;
   historicalForm.hidden = true;
-  selectedSessionKey = sessionKey(rows[0]);
+  selectedSessionKey = "id:" + registeredId;
   renderHistory();
 });
 
@@ -806,12 +773,10 @@ importCsvFile.addEventListener("change", async () => {
     });
   }
 
-  state.history = [...imported, ...state.history];
-  save(LS.history, state.history);
-  renderHistory();
-
-  importCsvFile.value = "";
-  alert(`Importerade ${imported.length} historikrader.`);
+  if (await mutate("history.append", { rows: imported })) {
+    importCsvFile.value = "";
+    alert("Importerade " + imported.length + " historikrader.");
+  }
 });
 
 
@@ -825,34 +790,6 @@ const backupText = document.getElementById("backupText");
 const downloadBackupBtn = document.getElementById("downloadBackupBtn");
 let preparedBackup = null;
 const backupUrls = new Set();
-
-function createBackupPayload(){
-  // Include every app-owned key, including settings and unknown future keys.
-  // Raw values preserve data even if a stored value is not valid JSON.
-  const storage = {};
-  const settings = {};
-  for (let i = 0; i < localStorage.length; i++){
-    const key = localStorage.key(i);
-    if (!key?.startsWith("ept_")) continue;
-    const value = localStorage.getItem(key);
-    storage[key] = value;
-    if (!Object.values(LS).includes(key)){
-      try { settings[key] = JSON.parse(value); }
-      catch { settings[key] = value; }
-    }
-  }
-  return {
-    app: "Ett Pass Till",
-    backupVersion: 1,
-    appVersion: APP_VERSION,
-    exportedAt: new Date().toISOString(),
-    stations: state.stations,
-    plans: state.plans,
-    history: state.history,
-    settings,
-    localStorage: storage
-  };
-}
 
 function downloadPreparedBackup(){
   if (!preparedBackup) return;
@@ -875,34 +812,42 @@ function downloadPreparedBackup(){
   }
 }
 
-exportAllBtn.addEventListener("click", async () => {
-  if (exportAllBtn.disabled) return;
-  exportAllBtn.disabled = true;
-  downloadBackupBtn.disabled = true;
-  preparedBackup = null;
-  backupFallback.hidden = true;
-  backupText.value = "";
-  backupStatus.textContent = "Förbereder komplett backup…";
-  try {
-    const text = JSON.stringify(createBackupPayload(), null, 2);
-    preparedBackup = {
-      name: "ett-pass-till-backup.json",
-      blob: new Blob([text], { type: "application/json;charset=utf-8" })
-    };
-    backupText.value = text;
-    backupFallback.hidden = false;
+function shareableBackup(text){
+  if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function" || typeof File !== "function") return null;
+  for (const type of ["application/json", "text/plain"]){
+    const file = new File([text], preparedBackup.name, { type });
+    try { if (navigator.canShare({ files: [file] })) return file; } catch { /* Use download. */ }
+  }
+  return null;
+}
 
-    // No awaits before share(): iOS requires the original tap's user activation.
-    let file;
-    if (typeof navigator.share === "function" && typeof navigator.canShare === "function" && typeof File === "function"){
-      // Some platforms accept plain-text JSON but reject application/json.
-      for (const type of ["application/json", "text/plain"]){
-        const candidate = new File([text], preparedBackup.name, { type });
-        try {
-          if (navigator.canShare({ files: [candidate] })) { file = candidate; break; }
-        } catch { /* Unsupported file sharing: use the download path. */ }
+exportAllBtn.addEventListener("click", async () => {
+  if (exportAllBtn.disabled || !etag || busy) return;
+  exportAllBtn.disabled = true;
+  try {
+    if (!preparedBackup) {
+      backupStatus.textContent = "Förbereder komplett backup…";
+      const result = await api("export");
+      if (result.etag !== etag || busy) {
+        if (!busy) await loadState();
+        backupStatus.textContent = "Datan har uppdaterats. Förbered backupen igen.";
+        return;
+      }
+      const text = JSON.stringify(result.data);
+      preparedBackup = {
+        name: "ett-pass-till-backup.json", text,
+        blob: new Blob([text], { type: "application/json;charset=utf-8" })
+      };
+      backupText.value = text;
+      backupFallback.hidden = false;
+      preparedBackup.file = shareableBackup(text);
+      if (preparedBackup.file) {
+        exportAllBtn.textContent = "Dela backup (JSON)";
+        backupStatus.textContent = "Backup klar. Tryck på Dela backup eller välj nedladdning.";
+        return;
       }
     }
+    const { file } = preparedBackup;
     if (file){
       backupStatus.textContent = "Välj Spara i Filer i delningsrutan och bekräfta var backupen ska sparas.";
       try {
@@ -918,7 +863,7 @@ exportAllBtn.addEventListener("click", async () => {
       downloadPreparedBackup();
     }
   } catch (error) {
-    backupStatus.textContent = `Kunde inte skapa en komplett backup: ${error?.message || error}. Försök igen. Dina lokala data har inte ändrats.`;
+    backupStatus.textContent = "Kunde inte skapa en komplett backup. Försök igen.";
   } finally {
     exportAllBtn.disabled = false;
     downloadBackupBtn.disabled = false;
@@ -934,55 +879,48 @@ window.addEventListener("pagehide", event => {
 
 importAllBtn.addEventListener("click", () => importAllFile.click());
 
+function importSummary({ stations, plans, workoutSessions, historyRows }){
+  return [
+    stations + (stations === 1 ? " station" : " stationer"),
+    plans + (plans === 1 ? " plan" : " planer"),
+    workoutSessions + " pass",
+    historyRows + (historyRows === 1 ? " historikrad" : " historikrader")
+  ].join(", ");
+}
+
+function importWarnings({ summary, rawPrimaryParity }){
+  const messages = [];
+  if (Object.values(summary.duplicates).some(Boolean)) messages.push("Filen innehåller dubbletter.");
+  if (summary.integrity.missingPlanStationRefs || summary.integrity.missingHistoryPlanRefs)
+    messages.push("Vissa stationer eller planer som filen hänvisar till saknas.");
+  if (summary.integrity.inconsistentModernSessions) messages.push("Vissa rader inom samma pass har olika uppgifter.");
+  if (summary.integrity.invalidDates) messages.push("Vissa historikrader har datum som inte kan tolkas.");
+  if (Object.values(rawPrimaryParity).includes(false)) messages.push("En äldre lagringskopia skiljer sig från filens huvuddata.");
+  return messages.length ? "\n\nKontrollera: " + messages.join(" ") : "";
+}
+
 importAllFile.addEventListener("change", async () => {
   const file = importAllFile.files?.[0];
   if (!file) return;
 
-  try{
-    const text = await file.text();
-    const data = JSON.parse(text);
-
-    if (!data || typeof data !== "object") throw new Error("Ogiltigt JSON-format");
-
-    const newStations = Array.isArray(data.stations) ? data.stations : [];
-    const newPlans    = Array.isArray(data.plans) ? data.plans : [];
-    const newHistory  = Array.isArray(data.history) ? data.history : [];
-
-    const ok = confirm(
-      `Importera backup?\n\nStationer: ${newStations.length}\nPlaner: ${newPlans.length}\nHistorik: ${newHistory.length}\n\nDetta skriver över allt som finns i appen nu.`
-    );
-    if (!ok) return;
-
-    state.stations = newStations;
-    state.plans = newPlans;
-    state.history = newHistory;
-
-    save(LS.stations, state.stations);
-    save(LS.plans, state.plans);
-    save(LS.history, state.history);
-
-    // Restore app settings when supplied, leaving unrelated/local-only keys intact.
-    for (const [key, value] of Object.entries(data.settings ?? {})){
-      if (key.startsWith("ept_") && !Object.values(LS).includes(key)) save(key, value);
-    }
-    for (const [key, value] of Object.entries(data.localStorage ?? {})){
-      if (key.startsWith("ept_") && !Object.values(LS).includes(key) && typeof value === "string"){
-        localStorage.setItem(key, value);
-      }
-    }
-
-    // uppdatera UI
-    renderStations();
-    renderPlanSelectors(true);
-    renderPlanEditor();
-    renderWorkoutSelectors();
-    renderWorkoutChecklist();
-    renderHistory();
-
-    alert("Import klar!");
-  }catch(e){
-    alert("Kunde inte importera JSON-backup: " + (e?.message || e));
-  }finally{
+  try {
+    if (busy || pendingWorkout || !etag) return;
+    const bytes = await file.arrayBuffer();
+    const preview = await post("import/preview", bytes);
+    const { summary, current, digest } = preview.data;
+    if (!confirm("Ersätta appens data?\n\nNu: " + importSummary(current) + ".\nEfter import: " +
+      importSummary(summary) + "." + importWarnings(preview.data))) return;
+    const saved = await runChange(async () => {
+      const result = await post("import", bytes, {
+        "If-Match": preview.etag, "X-Backup-SHA256": digest, "X-Operation-Id": uid()
+      });
+      applyState(result.data.state, result.etag);
+    });
+    backupStatus.textContent = saved ? "Import klar." : syncStatus.textContent;
+  } catch (error) {
+    backupStatus.textContent = error.status === 400 || error.status === 422
+      ? "Backupfilen kunde inte valideras. Ingen import gjordes." : failureMessage(error);
+  } finally {
     importAllFile.value = "";
   }
 });
@@ -990,94 +928,12 @@ importAllFile.addEventListener("change", async () => {
 const rebuildFromHistoryBtn = document.getElementById("rebuildFromHistoryBtn");
 
 rebuildFromHistoryBtn.addEventListener("click", () => {
-  if (!state.history.length){
-    alert("Ingen historik att återskapa från.");
-    return;
-  }
-
-  const ok = confirm(
-    "Återskapa stationer & planer från historiken?\n\n" +
-    "Detta kan skapa dubletter om du redan har stationer/planer.\n" +
-    "Tips: Exportera ALLT (JSON) först om du vill kunna backa."
-  );
-  if (!ok) return;
-
-  // --- 1) Stationer: stationName -> stationId ---
-  const stationKey = r => `${stationTypeOf(r)}__${r.stationName ?? r.name}`;
-  const nameToId = new Map(state.stations.map(s => [stationKey(s), s.id]));
-
-  for (const r of state.history.slice().sort((a,b) => historyTime(b)-historyTime(a))){
-    const name = (r.stationName || "").trim();
-    if (!name) continue;
-
-    if (!nameToId.has(stationKey(r))){
-      const id = uid();
-      nameToId.set(stationKey(r), id);
-
-      state.stations.push({
-        id,
-        name,
-        type: stationTypeOf(r),
-        defaultWeight: r.weight === "" ? null : Number(r.weight),
-        defaultSets:   r.sets   === "" ? null : Number(r.sets),
-        defaultReps:   r.reps   === "" ? null : Number(r.reps),
-      });
-    }
-  }
-
-  // --- 2) Planer: planName -> planObj ---
-  const planByName = new Map(state.plans.map(p => [p.name, p]));
-  const seen = new Set(); // `${planName}__${stationId}`
-
-  // OBS: Om din history är newest-first så tar vi första förekomsten som “senaste värden”.
-  for (const r of state.history.slice().sort((a,b) => historyTime(b)-historyTime(a))){
-    const planName = (r.planName || "").trim();
-    const stationName = (r.stationName || "").trim();
-    if (!planName || !stationName) continue;
-
-    const stationId = nameToId.get(stationKey(r));
-    if (!stationId) continue;
-
-    let plan = planByName.get(planName);
-    if (!plan){
-      plan = { id: uid(), name: planName, items: [] };
-      planByName.set(planName, plan);
-      state.plans.push(plan);
-    }
-
-    const key = `${planName}__${stationId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    plan.items.push({
-      stationId,
-      ...(stationTypeOf(r) === "cardio" ? cardioValues(r) : {}),
-      weight: r.weight === "" ? null : Number(r.weight),
-      sets:   r.sets   === "" ? null : Number(r.sets),
-      reps:   r.reps   === "" ? null : Number(r.reps),
-    });
-  }
-
-  // spara
-  save(LS.stations, state.stations);
-  save(LS.plans, state.plans);
-
-  // uppdatera UI
-  renderStations();
-  renderPlanSelectors(true);
-  renderPlanEditor();
-  renderWorkoutSelectors();
-  renderWorkoutChecklist();
-
-  alert("Återskapning klar! Kolla Stationer och Planer.");
+  if (state.history.length && confirm("Återskapa stationer och planer från historiken?"))
+    return mutate("history.rebuild", { confirm: true });
 });
 
-
 clearHistoryBtn.addEventListener("click", () => {
-  if (!confirm("Rensa all historik?")) return;
-  state.history = [];
-  save(LS.history, state.history);
-  renderHistory();
+  if (confirm("Rensa all historik?")) return mutate("history.clear", { confirm: true });
 });
 
 function parseSvDateToDate(s){
@@ -1168,9 +1024,9 @@ function renderHistory(){
       <td>${escapeHtml(r.date)}</td>
       <td>${escapeHtml(r.planName)}</td>
       <td>${escapeHtml(r.stationName)}</td>
-      <td>${r.weight}</td>
-      <td>${r.sets}</td>
-      <td>${r.reps}</td>
+      <td>${escapeHtml(r.weight)}</td>
+      <td>${escapeHtml(r.sets)}</td>
+      <td>${escapeHtml(r.reps)}</td>
       ${hasCardio ? (stationTypeOf(r) === "cardio" ? `
         <td>${escapeHtml(formatCardioDuration(r))}</td>
         <td>${escapeHtml(r.distanceKm)} km</td>
@@ -1197,35 +1053,10 @@ function renderHistory(){
 }
 
 // ---------- Init ----------
-function firstRunDefaults(){
-  // Om användaren är helt ny: skapa “Pass A” som mall (valfritt, men trevligt)
-  if (!state.plans.length){
-    state.plans.push({ id: uid(), name: "Pass A", items: [] });
-    save(LS.plans, state.plans);
+window.addEventListener("beforeunload", event => {
+  if (pendingWorkout || state.workout.startedAt !== null || state.workout.context || historicalDraft) {
+    event.preventDefault();
+    event.returnValue = "";
   }
-}
-
-firstRunDefaults();
-renderStations();
-renderPlanSelectors(true);
-renderPlanEditor();
-renderWorkoutSelectors();
-renderWorkoutChecklist();
-renderHistory();
-
-// ---------- Register service worker (PWA/offline) ----------
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", async () => {
-    try{
-      await navigator.serviceWorker.register("./sw.js");
-    }catch(e){
-      console.warn("SW registration failed", e);
-    }
-  });
-
-  const vEl = document.getElementById("appVersion");
-    if (vEl) {
-      vEl.textContent = `v${APP_VERSION}`;
-  }
-
-}
+});
+const initialLoad = loadState();
