@@ -49,6 +49,32 @@ and icons. The app has no service worker or offline mode. Changes from
 another device appear after a fresh load in 2.0.0. The refresh work is
 listed in the [2.1.0 backlog](../README.md#planerat-för-210).
 
+### Reset production Basic Auth
+
+Run in a private PowerShell terminal with the trusted VPS host key.
+
+```powershell
+ssh -o StrictHostKeyChecking=yes -t administrator@85.190.113.10 sudo -n /etc/gymlogg-production/provision-login
+```
+
+Enter and confirm a new password at the hidden prompts. Never pass it on
+the command line. Use at least six printable characters including uppercase,
+lowercase, a decimal digit and a punctuation mark or symbol. Spaces do
+not count as symbols. The bcrypt limit is 72 UTF-8 bytes. The owner
+accepted the shorter minimum. No GymLogg login rate limit was observed.
+
+Install the [reset script](../deployment/provision-login) from the repository
+root on the VPS with `sudo install -o root -g root -m 0700 deployment/provision-login /etc/gymlogg-production/provision-login`.
+It requires Python 3 with bcrypt
+and expects one existing bcrypt account, `gymlogg` or `urban`. It rejects
+reuse of the current password and atomically replaces only GymLogg's htpasswd (root:www-data,
+0640) with a single `urban` record. No Nginx reload is needed. It checks
+HTTPS access to the UI, state and readiness, anonymous 401 challenges
+and rejection of the retired username. Failed checks trigger rollback.
+Wait for PASS before closing the terminal. Sign in as `urban` in a fresh
+browser session. This reset command requires an existing credential file
+and cannot bootstrap a blank recovery host.
+
 ### Recovery points
 
 VPSOps owns the `gymlogg-production` manual backup, restricted SFTP

@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+import base64
+import fcntl
+import getpass
+import grp
+import http.client
+import os
+from pathlib import Path
+import tempfile
+import unicodedata
+import warnings
+
+import bcrypt
+
+directory = Path("/etc/gymlogg-production")
+target = directory / "htpasswd"
+
+
+def valid(value):
+    return (len(value) >= 6 and len(value.encode()) <= 72
+            and value.isprintable()
+            and any(c.isupper() for c in value)
+            and any(c.islower() for c in value)
+            and any(c.isdecimal() for c in value)
+            and any(unicodedata.category(c)[0] in "PS" for c in value))
+
+
+def install(record):
+    fd, pending = tempfile.mkstemp(prefix=".htpasswd-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(record)
+            stream.flush()
+            os.fchown(fd, 0, grp.getgrnam("www-data").gr_gid)
+            os.fchmod(fd, 0o640)
+            os.fsync(fd)
+        os.replace(pending, target)
+    finally:
+        Path(pending).unlink(missing_ok=True)
+
+
+def check(path, user=None, password=None):
+    headers = {}
+    if user:
+        token = base64.b64encode(user + b":" + password).decode()
+        headers["Authorization"] = "Basic " + token
+    conn = http.client.HTTPSConnection("gym.sandlund.org", timeout=10)
+    try:
+        conn.request("GET", path, headers=headers)
+        response = conn.getresponse()
+        if user == b"urban":
+            if response.status != 200 or not response.read():
+                raise SystemExit("Authenticated read failed.")
+        elif (response.status != 401 or
+              not response.getheader("WWW-Authenticate", "").lower().startswith("basic ")):
+            raise SystemExit("Expected Basic Auth challenge.")
+    finally:
+        conn.close()
+
+
+def main():
+    if os.geteuid() or not os.isatty(0):
+        raise SystemExit("Run as root with a private interactive terminal.")
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    lock = os.open(directory, os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if target.is_symlink() or not target.is_file():
+        raise SystemExit("Expected existing regular GymLogg credential file.")
+    old = target.read_bytes()
+    user, separator, digest = old.rstrip(b"\n").partition(b":")
+    if user not in (b"gymlogg", b"urban") or not separator or b"\n" in digest:
+        raise SystemExit("Unexpected account layout. No change.")
+    print("urban: 6+ characters, uppercase, lowercase, digit and punctuation/symbol. Max 72 UTF-8 bytes.")
+    value = getpass.getpass("New password: ")
+    if not valid(value) or value != getpass.getpass("Confirm password: "):
+        raise SystemExit("Policy or confirmation failed. No change.")
+    password = value.encode()
+    if bcrypt.checkpw(password, digest):
+        raise SystemExit("Choose a different password. No change.")
+    record = b"urban:" + bcrypt.hashpw(password, bcrypt.gensalt(rounds=12)) + b"\n"
+    check("/")
+    if target.read_bytes() != old:
+        raise SystemExit("Concurrent change. Stopping.")
+    install(record)
+    try:
+        for path in ("/", "/api/v1/state", "/readyz"):
+            check(path, b"urban", password)
+            check(path)
+        check("/", b"gymlogg", password)
+        if target.read_bytes() != record:
+            raise SystemExit("Unexpected credential file change.")
+    except BaseException:
+        if target.read_bytes() == record:
+            install(old)
+            print("Previous credentials restored.")
+        raise
+    print("PASS: HTTPS, urban UI/state/readiness, anonymous challenges, gymlogg denied. Only urban remains.")
+
+
+if __name__ == "__main__":
+    main()
